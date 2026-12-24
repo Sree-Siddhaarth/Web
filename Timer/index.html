@@ -15,6 +15,7 @@
   button:active { background:#303030; }
   button:disabled { opacity:.4; cursor:not-allowed; }
   input, select { min-height:50px; border:1px solid #555; border-radius:10px; background:#101010; color:#fff; padding:10px 12px; }
+  input[type=file] { width:100%; min-width:0; padding:8px; font-size:14px; }
   input:focus, select:focus, button:focus-visible { outline:2px solid #aaa; outline-offset:2px; }
   .app { min-height:100svh; display:flex; flex-direction:column; padding:clamp(16px,3vw,32px); gap:22px; max-width:1100px; margin:0 auto; }
   header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
@@ -107,28 +108,34 @@
       <div class="field">
         <label for="beepType">End sound</label>
         <select id="beepType">
-          <option value="custom" selected>Bundled file (exam-beep.mp3)</option>
-          <option value="classic">Classic beep</option>
-          <option value="double">Double beep</option>
-          <option value="low">Low beep</option>
-          <option value="high">High beep</option>
+          <optgroup label="Root fallback">
+            <option value="fallback" selected>Fallback file (exam-beep.mp3)</option>
+          </optgroup>
+          <optgroup label="Sound library" id="libraryOptions"></optgroup>
+          <optgroup label="Built-in beeps">
+            <option value="classic">Classic beep</option>
+            <option value="double">Double beep</option>
+            <option value="low">Low beep</option>
+            <option value="high">High beep</option>
+          </optgroup>
         </select>
       </div>
-      <div class="field" id="customAudioField" hidden>
-        <label for="audioFile">Optional audio override</label>
-        <input id="audioFile" type="file" accept="audio/*">
+      <div class="field" id="customAudioField">
+        <label for="audioFile">Choose an audio file (optional)</label>
+        <input id="audioFile" type="file"
+               accept="audio/*,.mp3,.ogg,.wav,.m4a,.aac,.oga,.opus">
       </div>
     </div>
     <div class="button-row" style="grid-template-columns:1fr 1fr">
       <button id="preview" type="button">Preview sound</button>
       <button id="fullscreen" class="fullscreen-button" type="button">Enter fullscreen</button>
     </div>
-    <p class="hint">Place your sound file beside this HTML file and name it <b>exam-beep.mp3</b>. In fullscreen, tap anywhere to return to the controls; the countdown keeps running.</p>
+    <p class="hint">The root-level <b>exam-beep.mp3</b> is the fallback. Add other audio files to <b>Sounds</b> and list them in <b>Sounds/manifest.json</b>. Choose audio file remains available as an optional one-time override. In fullscreen, tap anywhere to return to the controls; the countdown keeps running.</p>
     <div class="status" id="status" role="status"></div>
   </section>
 </main>
 
-<audio id="customAudio" preload="auto" src="./exam-beep.mp3"></audio>
+<audio id="customAudio" preload="auto"></audio>
 
 <script>
 (() => {
@@ -140,6 +147,11 @@
   const dateEl = $('date');
   const beepType = $('beepType');
   const customAudio = $('customAudio');
+  const libraryOptions = $('libraryOptions');
+  // Change this filename to configure the root-level fallback audio file.
+  const FALLBACK_SOUND_FILE = './exam-beep.mp3';
+  let selectedFileUrl = null;
+  let libraryLoaded = false;
 
   let configuredMs = 3 * 60 * 60 * 1000;
   let remainingMs = configuredMs;
@@ -150,7 +162,6 @@
   let running = false;
   let paused = false;
   let intervalId = null;
-  let audioUrl = null;
   let audioContext = null;
 
   const pad = n => String(n).padStart(2, '0');
@@ -337,16 +348,69 @@
       oscillatorBeep(freq, .28, now);
     }
   }
-  async function playEndSound() {
-    if (beepType.value === 'custom') {
-      if (!customAudio.src) {
-        setStatus('Time is up. Could not find ./exam-beep.mp3.');
-        return;
+  function selectedAudioSource() {
+    const value = beepType.value;
+    if (value === 'fallback') return FALLBACK_SOUND_FILE;
+    if (value.startsWith('library:')) return './Sounds/' + value.slice('library:'.length);
+    if (value === 'custom-file') return selectedFileUrl;
+    return null;
+  }
+
+  async function playSelectedAudio() {
+    const src = selectedAudioSource();
+    if (!src) return false;
+    try {
+      customAudio.pause();
+      if (customAudio.getAttribute('src') !== src) {
+        customAudio.src = src;
+        customAudio.load();
       }
-      try { customAudio.currentTime = 0; await customAudio.play(); }
-      catch (_) { setStatus('Time is up. Audio playback was blocked; tap Preview sound to test it.'); }
+      customAudio.currentTime = 0;
+      await customAudio.play();
+      return true;
+    } catch (error) {
+      console.warn('Audio playback failed:', error);
+      return false;
+    }
+  }
+
+  async function playEndSound() {
+    if (['classic', 'double', 'low', 'high'].includes(beepType.value)) {
+      await playBeep();
     } else {
-      playBeep();
+      const ok = await playSelectedAudio();
+      if (!ok) setStatus('Time is up. The selected audio could not be played. Check its filename, location and format.');
+    }
+  }
+
+  async function loadSoundLibrary() {
+    // The root fallback remains usable even if this manifest request fails.
+    try {
+      const response = await fetch('./Sounds/manifest.json', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Manifest request failed: ' + response.status);
+      const manifest = await response.json();
+      const sounds = Array.isArray(manifest) ? manifest : manifest.sounds;
+      if (!Array.isArray(sounds)) throw new Error('Manifest must contain a sounds array');
+
+      libraryOptions.innerHTML = '';
+      let added = 0;
+      sounds.forEach(sound => {
+        if (!sound || typeof sound.name !== 'string' || typeof sound.file !== 'string') return;
+        const file = sound.file.trim();
+        // Entries are filenames relative to Sounds/, not arbitrary paths.
+        if (!file || file.includes('..') || file.startsWith('/') || file.includes('\\')) return;
+        const option = document.createElement('option');
+        option.value = 'library:' + file;
+        option.textContent = sound.name;
+        libraryOptions.appendChild(option);
+        added++;
+      });
+      libraryLoaded = added > 0;
+      if (added) setStatus('Sound library loaded.');
+      else setStatus('No valid sounds in the manifest. The root fallback remains available.');
+    } catch (error) {
+      console.warn('Could not load sound library:', error);
+      setStatus('Sound library unavailable. The root fallback and built-in beeps remain available.');
     }
   }
 
@@ -362,26 +426,38 @@
   $('stop').addEventListener('click', stopTimer);
   $('reset').addEventListener('click', resetTimer);
   $('preview').addEventListener('click', async () => {
-    if (beepType.value === 'custom') {
-      if (!customAudio.src) { setStatus('Place exam-beep.mp3 beside this HTML file.'); return; }
-      try { customAudio.currentTime = 0; await customAudio.play(); setStatus('Playing sound preview.'); }
-      catch (_) { setStatus('Could not play that audio file.'); }
-    } else {
+    if (['classic', 'double', 'low', 'high'].includes(beepType.value)) {
       await playBeep();
-      setStatus('Playing sound preview.');
+      setStatus('Playing built-in sound preview.');
+    } else {
+      const ok = await playSelectedAudio();
+      setStatus(ok ? 'Playing sound preview.' : 'Could not play this audio. Check the file, format and path.');
     }
   });
   beepType.addEventListener('change', () => {
-    $('customAudioField').hidden = beepType.value !== 'custom';
     setStatus('');
   });
   $('audioFile').addEventListener('change', event => {
     const file = event.target.files && event.target.files[0];
     if (!file) return;
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
-    audioUrl = URL.createObjectURL(file);
-    customAudio.src = audioUrl;
-    setStatus('Selected audio file loaded. Use Preview sound to test it.');
+    if (!file.type.startsWith('audio/') && !/\\.(mp3|ogg|wav|m4a|aac|oga|opus)$/i.test(file.name)) {
+      setStatus('Choose a supported audio file (MP3, OGG, WAV, M4A or AAC).');
+      event.target.value = '';
+      return;
+    }
+    if (selectedFileUrl) URL.revokeObjectURL(selectedFileUrl);
+    selectedFileUrl = URL.createObjectURL(file);
+    let option = $('beepType').querySelector('option[value="custom-file"]');
+    if (!option) {
+      option = document.createElement('option');
+      option.value = 'custom-file';
+      option.textContent = 'Selected file: ' + file.name;
+      $('beepType').insertBefore(option, libraryOptions);
+    } else {
+      option.textContent = 'Selected file: ' + file.name;
+    }
+    beepType.value = 'custom-file';
+    setStatus('File selected. Use Preview sound to test it.');
   });
   durationInput.addEventListener('input', () => {
     const digits = durationInput.value.replace(/\D/g, '').slice(0, 6);
@@ -437,6 +513,7 @@
     if (!document.hidden) { updateClock(); updateDisplay(); }
   });
 
+  loadSoundLibrary();
   updateClock();
   setInterval(updateClock, 250);
   updateDisplay();
