@@ -107,28 +107,28 @@
       <div class="field">
         <label for="beepType">End sound</label>
         <select id="beepType">
-          <option value="fallback" selected>Deafult (exam-beep.mp3)</option>
+          <option value="custom" selected>Bundled file (exam-beep.mp3)</option>
           <option value="classic">Classic beep</option>
           <option value="double">Double beep</option>
           <option value="low">Low beep</option>
           <option value="high">High beep</option>
         </select>
       </div>
-      <div class="field" id="customAudioField">
-        <label for="audioFile">Choose an audio file (optional override)</label>
-        <input id="audioFile" type="file" accept="audio/*,.mp3,.ogg,.oga,.wav,.m4a,.aac,.opus">
+      <div class="field" id="customAudioField" hidden>
+        <label for="audioFile">Optional audio override</label>
+        <input id="audioFile" type="file" accept="audio/*">
       </div>
     </div>
     <div class="button-row" style="grid-template-columns:1fr 1fr">
       <button id="preview" type="button">Preview sound</button>
       <button id="fullscreen" class="fullscreen-button" type="button">Enter fullscreen</button>
     </div>
-    <p class="hint">The fallback sound is loaded from the root folder. Add library sounds inside <b>Sounds/</b> and register them in <b>Sounds/manifest.json</b>. You can also choose a local audio file above. In fullscreen, tap anywhere to return to the controls; the countdown keeps running.</p>
+    <p class="hint">Place your sound file beside this HTML file and name it <b>exam-beep.mp3</b>. In fullscreen, tap anywhere to return to the controls; the countdown keeps running.</p>
     <div class="status" id="status" role="status"></div>
   </section>
 </main>
 
-<audio id="customAudio" preload="auto"></audio>
+<audio id="customAudio" preload="auto" src="./exam-beep.mp3"></audio>
 
 <script>
 (() => {
@@ -140,12 +140,6 @@
   const dateEl = $('date');
   const beepType = $('beepType');
   const customAudio = $('customAudio');
-
-  // Change this filename if you want a different root-folder fallback sound.
-  const FALLBACK_SOUND_FILE = './exam-beep.mp3';
-  const SOUND_MANIFEST_FILE = './Sounds/manifest.json';
-  let chosenFileUrl = null;
-  let chosenFileOption = null;
 
   let configuredMs = 3 * 60 * 60 * 1000;
   let remainingMs = configuredMs;
@@ -343,57 +337,16 @@
       oscillatorBeep(freq, .28, now);
     }
   }
-  function selectedAudioSource() {
-    if (beepType.value === 'fallback') return FALLBACK_SOUND_FILE;
-    if (beepType.value.startsWith('library:')) {
-      return beepType.value.slice('library:'.length);
-    }
-    if (beepType.value === 'file' && chosenFileUrl) return chosenFileUrl;
-    return null;
-  }
-
-  async function playSelectedAudio() {
-    const source = selectedAudioSource();
-    if (!source) return false;
-    try {
-      customAudio.pause();
-      customAudio.src = source;
-      customAudio.currentTime = 0;
-      await customAudio.play();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
   async function playEndSound() {
-    if (['classic', 'double', 'low', 'high'].includes(beepType.value)) {
-      await playBeep();
-      return;
-    }
-    const ok = await playSelectedAudio();
-    if (!ok) {
-      setStatus('Time is up. The selected audio could not be played. Check the file path/format or choose another sound.');
-    }
-  }
-
-  async function loadSoundLibrary() {
-    try {
-      const response = await fetch(SOUND_MANIFEST_FILE, { cache: 'no-cache' });
-      if (!response.ok) throw new Error('Manifest not found');
-      const manifest = await response.json();
-      const sounds = Array.isArray(manifest.sounds) ? manifest.sounds : [];
-      sounds.forEach(sound => {
-        if (!sound || typeof sound.name !== 'string' || typeof sound.file !== 'string') return;
-        const filename = sound.file.trim();
-        if (!filename || filename.includes('..') || filename.startsWith('/') || /^https?:/i.test(filename)) return;
-        const option = document.createElement('option');
-        option.value = 'library:./Sounds/' + filename.replace(/^\\.\\//, '');
-        option.textContent = sound.name;
-        beepType.appendChild(option);
-      });
-    } catch (_) {
-      setStatus('Sound library manifest could not be loaded. The fallback sound and built-in beeps are still available.');
+    if (beepType.value === 'custom') {
+      if (!customAudio.src) {
+        setStatus('Time is up. Could not find ./exam-beep.mp3.');
+        return;
+      }
+      try { customAudio.currentTime = 0; await customAudio.play(); }
+      catch (_) { setStatus('Time is up. Audio playback was blocked; tap Preview sound to test it.'); }
+    } else {
+      playBeep();
     }
   }
 
@@ -409,29 +362,26 @@
   $('stop').addEventListener('click', stopTimer);
   $('reset').addEventListener('click', resetTimer);
   $('preview').addEventListener('click', async () => {
-    if (['classic', 'double', 'low', 'high'].includes(beepType.value)) {
+    if (beepType.value === 'custom') {
+      if (!customAudio.src) { setStatus('Place exam-beep.mp3 beside this HTML file.'); return; }
+      try { customAudio.currentTime = 0; await customAudio.play(); setStatus('Playing sound preview.'); }
+      catch (_) { setStatus('Could not play that audio file.'); }
+    } else {
       await playBeep();
       setStatus('Playing sound preview.');
-    } else {
-      const ok = await playSelectedAudio();
-      setStatus(ok ? 'Playing sound preview.' : 'Could not play this sound. Check that the file exists and uses a supported audio format.');
     }
   });
   beepType.addEventListener('change', () => {
+    $('customAudioField').hidden = beepType.value !== 'custom';
     setStatus('');
   });
   $('audioFile').addEventListener('change', event => {
     const file = event.target.files && event.target.files[0];
     if (!file) return;
-    if (chosenFileUrl) URL.revokeObjectURL(chosenFileUrl);
-    chosenFileUrl = URL.createObjectURL(file);
-    if (chosenFileOption) chosenFileOption.remove();
-    chosenFileOption = document.createElement('option');
-    chosenFileOption.value = 'file';
-    chosenFileOption.textContent = 'Chosen file: ' + file.name;
-    beepType.appendChild(chosenFileOption);
-    beepType.value = 'file';
-    setStatus('Selected audio file: ' + file.name + '. Use Preview sound to test it.');
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    audioUrl = URL.createObjectURL(file);
+    customAudio.src = audioUrl;
+    setStatus('Selected audio file loaded. Use Preview sound to test it.');
   });
   durationInput.addEventListener('input', () => {
     const digits = durationInput.value.replace(/\D/g, '').slice(0, 6);
@@ -487,7 +437,6 @@
     if (!document.hidden) { updateClock(); updateDisplay(); }
   });
 
-  loadSoundLibrary();
   updateClock();
   setInterval(updateClock, 250);
   updateDisplay();
